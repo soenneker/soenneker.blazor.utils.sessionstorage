@@ -30,14 +30,14 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
     }
 
     public async ValueTask Initialize(CancellationToken cancellationToken = default) =>
-        _ = await Run(container => ValueTask.FromResult(container), cancellationToken).NoSync();
+        _ = await Run(static (container, _) => ValueTask.FromResult(container), cancellationToken).NoSync();
 
     public ValueTask<string?> Get(string key, CancellationToken cancellationToken = default)
     {
         string id = EncodeKey(key);
-        return Run(async container =>
+        return Run(id, static async (container, keyId, token) =>
         {
-            string? json = await container.GetItem(id, cancellationToken).NoSync();
+            string? json = await container.GetItem(keyId, token).NoSync();
             return json is null ? null : JsonSerializer.Deserialize(json, StorageJsonContext.Default.StorageDocument)!.Value;
         }, cancellationToken);
     }
@@ -47,10 +47,10 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
         string id = EncodeKey(key);
         ArgumentNullException.ThrowIfNull(value);
         string json = JsonSerializer.Serialize(new StorageDocument(value), StorageJsonContext.Default.StorageDocument);
-        await Run(async container =>
+        await Run((id, json), static async (container, item, token) =>
         {
-            if (await container.UpdateItem(id, json, cancellationToken).NoSync() is null)
-                await container.AddItem(id, json, cancellationToken).NoSync();
+            if (await container.UpdateItem(item.id, item.json, token).NoSync() is null)
+                await container.AddItem(item.id, item.json, token).NoSync();
             return true;
         }, cancellationToken, save: true).NoSync();
     }
@@ -58,18 +58,18 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
     public async ValueTask Remove(string key, CancellationToken cancellationToken = default)
     {
         string id = EncodeKey(key);
-        await Run(async container =>
+        await Run(id, static async (container, keyId, token) =>
         {
-            await container.DeleteItem(id, cancellationToken).NoSync();
+            await container.DeleteItem(keyId, token).NoSync();
             return true;
         }, cancellationToken, save: true).NoSync();
     }
 
     public async ValueTask Clear(CancellationToken cancellationToken = default)
     {
-        await Run(async container =>
+        await Run(static async (container, token) =>
         {
-            await container.DeleteAllItems(cancellationToken).NoSync();
+            await container.DeleteAllItems(token).NoSync();
             return true;
         }, cancellationToken, save: true).NoSync();
     }
@@ -79,9 +79,9 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
 
     public async ValueTask<IReadOnlyList<string>> GetKeys(CancellationToken cancellationToken = default)
     {
-        return await Run(async container =>
+        return await Run(static async (container, token) =>
         {
-            List<string> ids = await container.GetAllIds(cancellationToken).NoSync();
+            List<string> ids = await container.GetAllIds(token).NoSync();
             for (var i = 0; i < ids.Count; i++)
                 ids[i] = DecodeKey(ids[i]);
             return ids;
@@ -89,7 +89,7 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
     }
 
     public ValueTask<int> GetLength(CancellationToken cancellationToken = default) =>
-        Run(container => container.CountItems(cancellationToken), cancellationToken);
+        Run(static (container, token) => container.CountItems(token), cancellationToken);
 
     [RequiresUnreferencedCode("JSON deserialization uses reflection. Use the overload accepting JsonTypeInfo<T> for trimming.")]
     [RequiresDynamicCode("JSON deserialization may require runtime code generation. Use the overload accepting JsonTypeInfo<T> for AOT.")]
@@ -163,7 +163,12 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
         return Set(key, json, cancellationToken);
     }
 
-    private async ValueTask<T> Run<T>(Func<ILibrarianContainer, ValueTask<T>> operation, CancellationToken cancellationToken, bool save = false)
+    private ValueTask<T> Run<T>(Func<ILibrarianContainer, CancellationToken, ValueTask<T>> operation,
+        CancellationToken cancellationToken, bool save = false) =>
+        Run(operation, static (container, action, token) => action(container, token), cancellationToken, save);
+
+    private async ValueTask<T> Run<TState, T>(TState state, Func<ILibrarianContainer, TState, CancellationToken, ValueTask<T>> operation,
+        CancellationToken cancellationToken, bool save = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -172,7 +177,7 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
         try
         {
             ILibrarianContainer container = await database.GetContainer(_containerName, cancellationToken).NoSync();
-            T result = await operation(container).NoSync();
+            T result = await operation(container, state, cancellationToken).NoSync();
             if (save)
                 await database.Save(cancellationToken).NoSync();
             return result;
@@ -189,8 +194,15 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         return string.Create(checked(key.Length * 4), key, static (destination, value) =>
         {
-            for (var i = 0; i < value.Length; i++)
-                ((ushort)value[i]).TryFormat(destination.Slice(i * 4, 4), out _, "X4", CultureInfo.InvariantCulture);
+            const string digits = "0123456789ABCDEF";
+            int index = 0;
+            foreach (char c in value)
+            {
+                destination[index++] = digits[c >> 12];
+                destination[index++] = digits[(c >> 8) & 15];
+                destination[index++] = digits[(c >> 4) & 15];
+                destination[index++] = digits[c & 15];
+            }
         });
     }
 
