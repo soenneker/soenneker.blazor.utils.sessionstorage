@@ -44,6 +44,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Librarian.SessionStorage" Version="11.0.385" />
+        <PackageReference Include="Soenneker.Librarian.SessionStorage" Version="11.0.392" />
     </ItemGroup>
 </Project>
