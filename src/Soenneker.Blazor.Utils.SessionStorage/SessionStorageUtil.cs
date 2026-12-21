@@ -197,6 +197,12 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         return string.Create(checked(key.Length * 4), key, static (destination, value) =>
         {
+            if (value.Length >= 24)
+            {
+                EncodeLongKey(value, destination);
+                return;
+            }
+
             const string digits = "0123456789ABCDEF";
             int index = 0;
             foreach (char c in value)
@@ -207,6 +213,28 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
                 destination[index++] = digits[c & 15];
             }
         });
+    }
+
+    private static void EncodeLongKey(ReadOnlySpan<char> value, Span<char> destination)
+    {
+        // The persisted key uses big-endian UTF-16 code units, including unpaired surrogates.
+        ReadOnlySpan<ushort> units = MemoryMarshal.Cast<char, ushort>(value);
+        Span<ushort> buffer = stackalloc ushort[Math.Min(256, units.Length)];
+
+        while (!units.IsEmpty)
+        {
+            int count = Math.Min(units.Length, buffer.Length);
+            scoped ReadOnlySpan<ushort> chunk = units[..count];
+            if (BitConverter.IsLittleEndian)
+            {
+                BinaryPrimitives.ReverseEndianness(chunk, buffer);
+                chunk = buffer[..count];
+            }
+
+            Convert.TryToHexString(MemoryMarshal.AsBytes(chunk), destination, out int written);
+            destination = destination[written..];
+            units = units[count..];
+        }
     }
 
     private static string DecodeKey(string id) => string.Create(id.Length / 4, id, static (destination, value) =>

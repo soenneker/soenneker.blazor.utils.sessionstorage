@@ -12,6 +12,20 @@ namespace Soenneker.Blazor.Utils.SessionStorage.Tests;
 public sealed class LibrarianStorageTests
 {
     [Test]
+    public async Task Long_keys_preserve_code_units_across_buffer_boundaries(CancellationToken cancellationToken)
+    {
+        var runtime = new SnapshotRuntime();
+        await using var modules = new ModuleImportUtil(runtime);
+        await using var storage = new SessionStorageUtil(modules, NullLogger<SessionStorageLibrarianDatabase>.Instance);
+        string key = new string('x', 255) + "\U0001F600\uD800\u1234";
+        await storage.Set(key, "value", cancellationToken: cancellationToken);
+
+        if (await storage.Get(key, cancellationToken) != "value" ||
+            !(await storage.GetKeys(cancellationToken)).SequenceEqual(new[] { key }))
+            throw new InvalidOperationException("Long key did not round-trip.");
+    }
+
+    [Test]
     public async Task PersistsDocumentsAndPreservesCaseSensitiveKeys(CancellationToken cancellationToken)
     {
         var runtime = new SnapshotRuntime();
