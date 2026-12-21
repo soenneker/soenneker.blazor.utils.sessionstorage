@@ -2,6 +2,9 @@ using Soenneker.Extensions.ValueTask;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.Json;
@@ -208,6 +211,19 @@ public sealed class SessionStorageUtil : ISessionStorageUtil
 
     private static string DecodeKey(string id) => string.Create(id.Length / 4, id, static (destination, value) =>
     {
+        // Keys store each UTF-16 code unit as four big-endian hex digits.
+        if (Convert.FromHexString(value, MemoryMarshal.AsBytes(destination), out _, out _) == OperationStatus.Done)
+        {
+            if (BitConverter.IsLittleEndian)
+            {
+                Span<ushort> units = MemoryMarshal.Cast<char, ushort>(destination);
+                BinaryPrimitives.ReverseEndianness(units, units);
+            }
+
+            return;
+        }
+
+        // Preserve the original per-unit whitespace and error handling for legacy keys.
         for (var i = 0; i < destination.Length; i++)
             destination[i] = (char)ushort.Parse(value.AsSpan(i * 4, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
     });
